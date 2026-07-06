@@ -127,8 +127,41 @@ export function AuthProvider({ children }) {
     setUser(null)
   }, [])
 
-  // Step 1 of registration. Supabase mode creates the auth user and emails a
-  // 6-digit OTP; fallback mode "sends" a demo code the UI displays.
+  // Create the MedChain `profiles` row for a freshly-authenticated user, sign
+  // them in, and hydrate their data. Shared by both registration paths.
+  const createProfile = async (authId, src) => {
+    const id = src.role === 'hospital' ? hospitalId() : patientId()
+    const row = {
+      id,
+      auth_id: authId,
+      role: src.role,
+      name: src.name,
+      email: src.email,
+      mobile: src.mobile || null,
+      address: src.address || null,
+      verified: true,
+      dob: src.dob || null,
+      gender: src.gender || null,
+      blood_group: src.bloodGroup || null,
+      hospital_type: src.hospitalType || null,
+      license: src.license || null,
+    }
+    const { data: inserted, error } = await supabase
+      .from('profiles')
+      .insert(row)
+      .select()
+      .single()
+    if (error) return { ok: false, error: error.message }
+    const u = fromProfile(inserted)
+    setUser(u)
+    await hydrateStore(u)
+    return { ok: true, user: u }
+  }
+
+  // Step 1 of registration. Supabase mode creates the auth user. If email
+  // confirmation is off, signUp returns a session immediately → we create the
+  // profile and skip OTP. Otherwise a 6-digit OTP is emailed. Fallback mode
+  // "sends" a demo code the UI displays.
   const startRegistration = useCallback(async (form) => {
     if (!isSupabaseConfigured) {
       const db = load()
@@ -142,12 +175,19 @@ export function AuthProvider({ children }) {
       return { ok: true, code, channels: { email: form.email, mobile: form.mobile } }
     }
 
-    const { error } = await supabase.auth.signUp({
+    const { data, error } = await supabase.auth.signUp({
       email: form.email,
       password: form.password,
       options: { data: { role: form.role, name: form.name } },
     })
     if (error) return { ok: false, error: error.message }
+
+    // Email confirmation disabled → session is live now, no OTP needed.
+    if (data.session && data.user) {
+      const res = await createProfile(data.user.id, form)
+      return res.ok ? { ok: true, verified: true, user: res.user } : res
+    }
+
     pendingRef.current = form
     return { ok: true } // code is emailed, not returned to the client
   }, [])
@@ -187,34 +227,9 @@ export function AuthProvider({ children }) {
     })
     if (error) return { ok: false, error: error.message }
 
-    const id = src.role === 'hospital' ? hospitalId() : patientId()
-    const row = {
-      id,
-      auth_id: data.user.id,
-      role: src.role,
-      name: src.name,
-      email: src.email,
-      mobile: src.mobile || null,
-      address: src.address || null,
-      verified: true,
-      dob: src.dob || null,
-      gender: src.gender || null,
-      blood_group: src.bloodGroup || null,
-      hospital_type: src.hospitalType || null,
-      license: src.license || null,
-    }
-    const { data: inserted, error: insErr } = await supabase
-      .from('profiles')
-      .insert(row)
-      .select()
-      .single()
-    if (insErr) return { ok: false, error: insErr.message }
-
-    const u = fromProfile(inserted)
-    setUser(u)
-    await hydrateStore(u)
-    pendingRef.current = null
-    return { ok: true, user: u }
+    const res = await createProfile(data.user.id, src)
+    if (res.ok) pendingRef.current = null
+    return res
   }, [])
 
   const refreshUser = useCallback(async () => {

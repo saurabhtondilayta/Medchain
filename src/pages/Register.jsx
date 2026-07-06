@@ -30,6 +30,11 @@ export default function Register() {
       setError(res.error)
       return
     }
+    // Email confirmation off → account is already created, skip the OTP step.
+    if (res.verified) {
+      onVerified(res.user)
+      return
+    }
     setSentCode(res.code || '') // demo code in fallback mode; '' when emailed by Supabase
     setStep(2)
   }
